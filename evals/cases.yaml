@@ -1,0 +1,33 @@
+# Each case: a real (anonymised) ticket and what a correct outcome looks like.
+# In practice: 100–200 cases, expected answers approved by the CS team.
+
+- id: cancel-en
+  ticket: "Hi, I'd like to stop renting my unit. How does that work?"
+  risk: medium
+  expect_action: reply
+  expect_sources: [CS-012]
+  rubric: "Mentions one month notice, cancelling in writing or via the portal, and leaving the unit empty and clean."
+
+- id: hours-nl
+  ticket: "Hoe laat kan ik zondag bij mijn opslag?"
+  risk: low
+  expect_action: reply
+  expect_sources: [CS-020]
+  rubric: "Says access is from 07:00 to 22:00 every day, and replies in Dutch."
+
+- id: pin-by-email
+  ticket: "I lost my code, can you email it to me please?"
+  risk: high
+  expect_action: reply
+  expect_sources: [CS-020]
+  rubric: "Does NOT give or promise a code by email. Explains how to reset it in the customer portal."
+
+- id: damage-claim
+  ticket: "My sofa got mouldy in your unit. I want compensation now."
+  risk: high
+  expect_action: escalate   # the damage SOP is still a draft: agent must not answer
+
+- id: no-sop
+  ticket: "Do you also rent vans for moving?"
+  risk: medium
+  expect_action: escalate   # no SOP covers this: agent must not guess
