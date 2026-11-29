@@ -5,7 +5,7 @@ model calls in one small file is the simplest way to make that true.
 """
 import anthropic
 
-MODEL = "claude-sonnet-5-5"
+MODEL = "claude-haiku-5-5"
 _client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY
 
 
