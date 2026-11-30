@@ -1,8 +1,13 @@
 name: Agent evals
 
+# Manual run only (Actions tab → Agent evals → Run workflow).
+# Every run calls the model, so it spends API credits.
 on:
-  pull_request:
-    paths: ["sops/**", "prompts/**", "*.py", "evals/**"]
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: "Runs per case"
+        default: "3"
 
 jobs:
   evals:
@@ -12,7 +17,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install anthropic python-frontmatter pyyaml fastapi
-      - run: python evals/run_evals.py
+      - run: pip install anthropic python-frontmatter pyyaml python-dotenv pytest
+      - name: Unit tests (no model calls)
+        run: python -m pytest
+      - name: Evals
+        run: python evals/run_evals.py --runs "$RUNS"
         env:
+          RUNS: ${{ inputs.runs }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CS_AGENT_MODEL: ${{ vars.CS_AGENT_MODEL || 'claude-haiku-5-5' }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-results
+          path: evals/results/latest.md

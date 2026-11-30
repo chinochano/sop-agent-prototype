@@ -1,0 +1,14 @@
+# Rollout stage per ticket type. Code reads this in step 2 (decide procedure).
+# stage: 1 offline evals · 2 shadow · 3 draft + approval · 4 template + approval · 5 automatic · 0 always human
+#   0–2 → human            (the agent is not live for this type yet)
+#   3   → draft_review     (a colleague reads the full message before it is sent)
+#   4   → template_review  (a colleague sees "template + slots" and approves quickly)
+#   5   → auto             (sent without review)
+access_hours: 5
+lost_pin: 4
+cancellation: 3
+move_in: 3
+invoice_copy: 2
+prohibited_items: 1
+price_change: 3
+damage_claim: 0

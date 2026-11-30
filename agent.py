@@ -1,84 +1,108 @@
-"""The agent: a loop between the model and a few tools."""
+"""The pipeline: ticket → classify → decide procedure → answer → safety check → compose → route.
+
+    python agent.py "Hi, how do I cancel my unit?"
+    python agent.py "Hoe laat kan ik bij mijn unit?" --name Joost
+"""
+import argparse
 import json
-import sys
-from pathlib import Path
+from datetime import datetime, timezone
 
-from knowledge import read_sop, search_sops
-from llm import chat
+from answer import answer
+from classify import classify
+from compose import compose
+from knowledge import ROOT, TEMPLATES
+from llm import MODEL, ModelError
+from procedure import decide_procedure
+from safety import check_safety
 
-SYSTEM = (Path(__file__).parent / "prompts" / "customer_service.md").read_text()
-
-TOOLS = [
-    {
-        "name": "search_sops",
-        "description": "Search approved SOPs. Returns a list of {id, title, snippet}.",
-        "input_schema": {
-            "type": "object",
-            "properties": {"query": {"type": "string"}},
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "read_sop",
-        "description": "Read the full text of one approved SOP by its id.",
-        "input_schema": {
-            "type": "object",
-            "properties": {"sop_id": {"type": "string"}},
-            "required": ["sop_id"],
-        },
-    },
-    {
-        "name": "submit_answer",
-        "description": "Finish the ticket. Call exactly once.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "action": {"type": "string", "enum": ["reply", "escalate"]},
-                "reply": {"type": "string", "description": "Text for the customer (empty if escalating)."},
-                "sources": {"type": "array", "items": {"type": "string"}, "description": "SOP ids used."},
-                "risk": {"type": "string", "enum": ["high", "medium", "low"]},
-                "reason": {"type": "string", "description": "Short internal note for the human reviewer."},
-            },
-            "required": ["action", "sources", "risk", "reason"],
-        },
-    },
-]
-
-TOOL_FUNCTIONS = {
-    "search_sops": lambda a: search_sops(a["query"]),
-    "read_sop": lambda a: read_sop(a["sop_id"]),
-}
+LOG_FILE = ROOT / "logs" / "runs.jsonl"
 
 
-def answer_ticket(ticket_text: str, max_steps: int = 8, trace: bool = False) -> dict:
-    messages = [{"role": "user", "content": f"<ticket>\n{ticket_text}\n</ticket>"}]
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
-    for _ in range(max_steps):
-        resp = chat(SYSTEM, messages, tools=TOOLS)
-        messages.append({"role": "assistant", "content": resp.content})
 
-        tool_results = []
-        for block in resp.content:
-            if block.type != "tool_use":
-                continue
-            if trace:
-                print(f"  → {block.name}({json.dumps(block.input)})")
-            if block.name == "submit_answer":
-                return block.input  # the agent is done
-            output = TOOL_FUNCTIONS[block.name](block.input)
-            tool_results.append({
-                "type": "tool_result",
-                "tool_use_id": block.id,
-                "content": json.dumps(output),
-            })
+def _to_human(reasons):
+    return {"route": "human", "message": None, "template_id": None, "sop_id": None,
+            "reasons": reasons}
 
-        messages.append({"role": "user", "content": tool_results})
 
-    # Safety net: never leave a ticket hanging
-    return {"action": "escalate", "reply": "", "sources": [], "risk": "high",
-            "reason": "Agent did not finish within the step limit."}
+def run_ticket(ticket: dict, log: bool = True, verbose: bool = False) -> dict:
+    """Runs one ticket through all five steps. Returns the result plus a step trace."""
+    steps = {}
+
+    def step(name, input_summary, output):
+        steps[name] = {"at": _now(), "input": input_summary, "output": output}
+        if verbose:
+            print(f"\n{name}\n  {json.dumps(output, ensure_ascii=False)}")
+
+    started_at = _now()
+    result = _run_steps(ticket, step)
+    record = {
+        "ticket_id": ticket.get("id"),
+        "model": MODEL,
+        "started_at": started_at,
+        "finished_at": _now(),
+        "route": result["route"],
+        "result": result,
+        "steps": steps,
+    }
+    if log:
+        LOG_FILE.parent.mkdir(exist_ok=True)
+        with LOG_FILE.open("a") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return {**result, "steps": steps}
+
+
+def _run_steps(ticket, step):
+    # The log never stores the ticket text: only its length, so no personal data leaks in.
+    try:
+        # 1 Classify (AI)
+        c = classify(ticket)
+        step("1 classify", {"text_chars": len(ticket["text"])}, c)
+        if not c["in_scope"]:
+            return _to_human(["Out of scope."])
+
+        # 2 Decide procedure (code)
+        procedure = decide_procedure(c["ticket_type"])
+        step("2 decide_procedure", {"ticket_type": c["ticket_type"]}, procedure)
+        if procedure["route"] == "human":
+            return _to_human([f"{c['ticket_type']} is at stage {procedure['stage']} "
+                               f"({procedure['stage_name']}): the agent does not answer it yet."])
+
+        # 3 Answer (AI)
+        choice = answer(ticket, c)
+        step("3 answer", {"ticket_type": c["ticket_type"], "language": c["language"]}, choice)
+        if choice["decision"] == "escalate":
+            return _to_human([f"Agent escalated: {choice['reason']}"])
+
+        # 4 Safety check (code)
+        safety = check_safety(ticket, c, choice)
+        step("4 safety_check", {"sop_id": choice["sop_id"], "template_id": choice["template_id"]}, safety)
+        if not safety["passed"]:
+            return _to_human(safety["reasons"])
+
+        # 5 Compose (code)
+        result = compose(procedure["route"], TEMPLATES[choice["template_id"]], choice["slots"])
+        step("5 compose", {"template_id": choice["template_id"]}, {"message_chars": len(result["message"])})
+        return result
+
+    except ModelError as e:
+        return _to_human([str(e)])
 
 
 if __name__ == "__main__":
-    ticket = " ".join(sys.argv[1:]) or "Hoe laat kan ik bij mijn unit?"
-    print(json.dumps(answer_ticket(ticket, trace=True), indent=2, ensure_ascii=False))
+    parser = argparse.ArgumentParser(description="Run one ticket through the agent.")
+    parser.add_argument("text", help="the ticket text")
+    parser.add_argument("--name", default="Anna", help="customer first name (ticket metadata)")
+    args = parser.parse_args()
+
+    ticket = {"id": "cli", "customer_first_name": args.name, "text": args.text}
+    result = run_ticket(ticket, verbose=True)
+
+    print(f"\nROUTE: {result['route']}")
+    if result["message"]:
+        print(f"TEMPLATE: {result['template_id']}   SOP: {result['sop_id']}\n")
+        print(result["message"])
+    for reason in result["reasons"]:
+        print(f"  - {reason}")
