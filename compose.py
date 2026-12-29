@@ -1,6 +1,7 @@
 """Step 5 · Compose (code): fill in the approved template. No model involved."""
 import re
 
+# Matches {slot_name} placeholders in a template body.
 SLOT = re.compile(r"\{(\w+)\}")
 
 
